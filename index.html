@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Lumière NEXUS | Kinetic Elite</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Outfit:wght@100;300;600;900&display=swap');
+        :root { --nexus-gold: #e2b354; --nexus-bg: #010101; }
+        body, html { background-color: var(--nexus-bg); margin: 0; width: 100vw; height: 100vh; overflow: hidden; position: fixed; font-family: 'Outfit', sans-serif; }
+        
+        #output_canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; transform: scaleX(-1); }
+        
+        .hud-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; display: flex; flex-direction: column; padding: 20px; }
+        .interactive { pointer-events: auto; }
+        
+        /* Start Overlay */
+        #start-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 100;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+        }
+
+        .compact-btn { 
+            padding: 12px 20px; font-size: 12px; font-weight: 700; border-radius: 15px; 
+            background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(255, 255, 255, 0.2); 
+            color: white; text-transform: uppercase; transition: 0.3s; backdrop-filter: blur(10px);
+            width: 120px; margin-bottom: 10px;
+        }
+        .active-nexus { background: var(--nexus-gold); color: black; border-color: white; }
+        
+        .big-counter { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 30vh; font-weight: 900; color: rgba(255, 255, 255, 0.08); z-index: 5; pointer-events: none; }
+        .kinetic-caption { background: rgba(0, 0, 0, 0.8); border: 1px solid var(--nexus-gold); border-radius: 15px; padding: 10px 20px; opacity: 0; transition: 0.5s; }
+        .caption-visible { opacity: 1; }
+    </style>
+</head>
+<body>
+
+    <div id="start-overlay">
+        <h1 class="text-4xl font-black text-white mb-8 tracking-tighter" style="font-family: 'Cinzel Decorative'">LUMIÈRE NEXUS</h1>
+        <button onclick="initApp()" class="px-10 py-4 bg-[#e2b354] text-black font-bold rounded-full animate-pulse">
+            START PROTOCOL
+        </button>
+        <p class="text-gray-500 text-[10px] mt-4 uppercase tracking-[4px]">Enable Camera & Screen Stay-Awake</p>
+    </div>
+
+    <video id="input_video" class="hidden" playsinline></video>
+    <canvas id="output_canvas"></canvas>
+    <div id="big-rep-count" class="big-counter">0</div>
+
+    <div class="hud-layer">
+        <div class="flex justify-between items-start">
+            <div class="interactive">
+                <h1 class="text-white text-xl font-bold tracking-widest">NEXUS X1</h1>
+                <p id="form-feedback" class="text-[9px] text-[#e2b354] font-bold">CALIBRATING...</p>
+            </div>
+            <div id="timer" class="text-xl text-white font-light interactive">00:00</div>
+        </div>
+
+        <div class="flex-grow flex items-center">
+            <div class="flex flex-col interactive">
+                <button onclick="setMode('pushup')" id="btn-pushup" class="compact-btn active-nexus">Pushup</button>
+                <button onclick="setMode('squat')" id="btn-squat" class="compact-btn">Squat</button>
+                <button onclick="setMode('pullup')" id="btn-pullup" class="compact-btn">Pullup</button>
+            </div>
+        </div>
+
+        <div class="absolute bottom-8 right-8 text-center interactive bg-black/40 p-4 rounded-2xl border border-white/10">
+            <p class="text-[8px] text-gray-400 uppercase">Reps</p>
+            <p id="stat-reps" class="text-4xl font-black text-white">0</p>
+        </div>
+
+        <div class="absolute bottom-10 left-1/2 -translate-x-1/2">
+            <div id="caption-box" class="kinetic-caption">
+                <p id="caption-text" class="text-sm italic text-white"></p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let wakeLock = null;
+        let count = 0, stage = 'up', currentMode = 'pushup', lastRepTime = Date.now();
+        
+        const eliteDialogues = [
+            "Wake up to reality. Pain is your only teacher.",
+            "I can see your limits. Break them!",
+            "Weakness is a choice. Survival is a privilege.",
+            "Your spirit is flickering. Ignite the flame!"
+        ];
+
+        async function initApp() {
+            document.getElementById('start-overlay').style.display = 'none';
+            
+            // Activate WakeLock
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) { console.log("WakeLock failed"); }
+
+            // Request Fullscreen
+            if (document.documentElement.requestFullscreen) {
+                document.documentElement.requestFullscreen();
+            }
+
+            camera.start();
+            showCaption("System Online. Stand in Frame.");
+        }
+
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const captionBox = document.getElementById('caption-box');
+        const captionText = document.getElementById('caption-text');
+
+        function showCaption(text) {
+            captionText.innerText = `"${text}"`;
+            captionBox.classList.add('caption-visible');
+            const msg = new SpeechSynthesisUtterance(text);
+            msg.pitch = 0.4; msg.rate = 0.9;
+            window.speechSynthesis.speak(msg);
+            setTimeout(() => captionBox.classList.remove('caption-visible'), 4000);
+        }
+
+        function findAngle(p1, p2, p3) {
+            const rad = Math.atan2(p3.y - p2.y, p3.x - p2.x) - Math.atan2(p1.y - p2.y, p1.x - p2.x);
+            let angle = Math.abs(rad * 180.0 / Math.PI);
+            return angle > 180 ? 360 - angle : angle;
+        }
+
+        function setMode(mode) {
+            currentMode = mode; count = 0; stage = 'up';
+            document.querySelectorAll('.compact-btn').forEach(b => b.classList.remove('active-nexus'));
+            document.getElementById(`btn-${mode}`).classList.add('active-nexus');
+            updateDisplay();
+        }
+
+        function updateDisplay() {
+            document.getElementById('big-rep-count').innerText = count;
+            document.getElementById('stat-reps').innerText = count;
+        }
+
+        function onResults(results) {
+            if (!results.poseLandmarks) return;
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: '#e2b354', lineWidth: 2});
+            
+            const lm = results.poseLandmarks;
+            const fb = document.getElementById('form-feedback');
+
+            try {
+                if (currentMode === 'pushup') {
+                    const angle = findAngle(lm[11], lm[13], lm[15]);
+                    if (angle < 90) stage = 'down';
+                    if (angle > 150 && stage === 'down') {
+                        count++; stage = 'up'; updateDisplay();
+                        window.speechSynthesis.speak(new SpeechSynthesisUtterance(count));
+                        lastRepTime = Date.now();
+                    }
+                } else if (currentMode === 'squat') {
+                    const angle = findAngle(lm[23], lm[25], lm[27]);
+                    if (angle < 100) stage = 'down';
+                    if (angle > 160 && stage === 'down') {
+                        count++; stage = 'up'; updateDisplay();
+                        window.speechSynthesis.speak(new SpeechSynthesisUtterance(count));
+                        lastRepTime = Date.now();
+                    }
+                } else if (currentMode === 'pullup') {
+                    const shoulderY = (lm[11].y + lm[12].y) / 2;
+                    if (lm[0].y < shoulderY - 0.05) stage = 'down';
+                    if (lm[0].y > shoulderY && stage === 'down') {
+                        count++; stage = 'up'; updateDisplay();
+                        window.speechSynthesis.speak(new SpeechSynthesisUtterance(count));
+                        lastRepTime = Date.now();
+                    }
+                }
+            } catch (e) {}
+            canvasCtx.restore();
+        }
+
+        const pose = new Pose({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+        pose.setOptions({ modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        pose.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                canvasElement.width = videoElement.videoWidth;
+                canvasElement.height = videoElement.videoHeight;
+                await pose.send({image: videoElement});
+            },
+            width: 1280, height: 720
+        });
+
+        setInterval(() => {
+            if (Date.now() - lastRepTime > 15000 && document.getElementById('start-overlay').style.display === 'none') {
+                showCaption(eliteDialogues[Math.floor(Math.random()*eliteDialogues.length)]);
+                lastRepTime = Date.now();
+            }
+        }, 15000);
+    </script>
+</body>
+</html>
